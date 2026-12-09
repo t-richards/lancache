@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -30,8 +31,9 @@ func (h *depotHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	upstreamURL := (&url.URL{Scheme: "https", Host: r.Host, Path: r.URL.Path, RawQuery: r.URL.RawQuery}).String()
 
-	// Not caching this depot: send the client straight to the upstream server.
-	if !h.config.ShouldCache(depot) {
+	// Not caching this depot, or not from a host we trust to fill the cache:
+	// send the client straight to the upstream server.
+	if !h.config.ShouldCache(depot) || !trustedHost(r.Host) {
 		cacheSkips.WithLabelValues(depot).Inc()
 		logger.Info().Msg("skip")
 		http.Redirect(w, r, upstreamURL, http.StatusSeeOther)
@@ -54,6 +56,24 @@ func (h *depotHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.ServeFile(w, r, res.Path)
+}
+
+// steamContentDomain is the domain Steam serves depot content from, under
+// hosts like cache1-atl1.steamcontent.com.
+const steamContentDomain = "steamcontent.com"
+
+// trustedHost reports whether content fetched from host may be written to the
+// cache: the cache key leaves out the host, so only Steam's own servers may
+// fill it. host must be a bare hostname under steamContentDomain. Anything
+// that parses differently, such as a port, userinfo or escapes, is refused,
+// since host also becomes the upstream URL's host.
+func trustedHost(host string) bool {
+	u, err := url.Parse("//" + host)
+	if err != nil || u.Host != host || u.Port() != "" {
+		return false
+	}
+
+	return strings.HasSuffix(strings.ToLower(u.Hostname()), "."+steamContentDomain)
 }
 
 // statusFor returns the HTTP status to send a client for a failed download:

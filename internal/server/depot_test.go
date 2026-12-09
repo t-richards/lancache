@@ -1,7 +1,9 @@
 package server_test
 
 import (
+	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -14,7 +16,13 @@ import (
 	"github.com/t-richards/lancache/internal/server"
 )
 
-const chunkData = "some chunk data"
+const (
+	chunkData = "some chunk data"
+
+	// steamHost is what clients send as the Host header; the cache's upstream
+	// client is pointed at the test server instead.
+	steamHost = "cache1-atl1.steamcontent.com"
+)
 
 // upstream is a stand-in for the server that clients think they're talking to.
 type upstream struct {
@@ -46,18 +54,48 @@ func routes(t *testing.T, up *upstream, cfg *config.Config) http.Handler {
 		t.Fatalf("NewStore: %v", err)
 	}
 
-	// The test server's client trusts its certificate.
-	files := cache.New(store, cache.NewUpstream(up.Client().Transport))
+	files := cache.New(store, cache.NewUpstream(upstreamTransport(t, up)))
 
 	return server.Routes(files, cfg)
 }
 
-// request sends a GET to handler as a client that resolved up's hostname to
-// the cache.
-func request(t *testing.T, handler http.Handler, up *upstream, path string) *httptest.ResponseRecorder {
+// upstreamTransport returns a transport that sends every request to up, as
+// though steamHost resolved to it.
+func upstreamTransport(t *testing.T, up *upstream) http.RoundTripper {
 	t.Helper()
 
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+up.Listener.Addr().String()+path, nil)
+	// The test server's client trusts its certificate, which is for example.com.
+	transport, ok := up.Client().Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("test server transport is %T", up.Client().Transport)
+	}
+
+	transport = transport.Clone()
+	transport.TLSClientConfig.ServerName = "example.com"
+
+	var dialer net.Dialer
+
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, network, up.Listener.Addr().String())
+	}
+
+	return transport
+}
+
+// request sends a GET for path to handler, from a client that resolved
+// steamHost to the cache.
+func request(t *testing.T, handler http.Handler, path string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	return requestHost(t, handler, steamHost, path)
+}
+
+// requestHost is request with the given Host header.
+func requestHost(t *testing.T, handler http.Handler, host, path string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	req.Host = host
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -121,7 +159,7 @@ func TestHeartbeat(t *testing.T) {
 	t.Parallel()
 
 	up := newUpstream(t, serveChunk)
-	rec := request(t, routes(t, up, &config.Config{}), up, "/lancache-heartbeat")
+	rec := request(t, routes(t, up, &config.Config{}), "/lancache-heartbeat")
 
 	if rec.Code != http.StatusNoContent {
 		t.Errorf("status = %d, want 204", rec.Code)
@@ -147,7 +185,7 @@ func TestDepotCachesListedDepots(t *testing.T) {
 	})
 
 	for range 3 {
-		rec := request(t, handler, up, "/depot/1001/chunk/abc")
+		rec := request(t, handler, "/depot/1001/chunk/abc")
 		if rec.Code != http.StatusOK || rec.Body.String() != chunkData {
 			t.Errorf("response = %d %q, want 200 %q", rec.Code, rec.Body.String(), chunkData)
 		}
@@ -166,13 +204,13 @@ func TestDepotRedirectsOtherDepotsUpstream(t *testing.T) {
 	up := newUpstream(t, serveChunk)
 	handler := routes(t, up, &config.Config{Steam: config.SteamConfig{Depots: []uint32{1001}}})
 	check := watchMetrics(t, map[string]float64{`lancache_cache_skips_total{depot="1002"}`: 1})
-	rec := request(t, handler, up, "/depot/1002/chunk/abc")
+	rec := request(t, handler, "/depot/1002/chunk/abc")
 
 	if rec.Code != http.StatusSeeOther {
 		t.Errorf("status = %d, want 303", rec.Code)
 	}
 
-	if want := up.URL + "/depot/1002/chunk/abc"; rec.Header().Get("Location") != want {
+	if want := "https://" + steamHost + "/depot/1002/chunk/abc"; rec.Header().Get("Location") != want {
 		t.Errorf("Location = %q, want %q", rec.Header().Get("Location"), want)
 	}
 
@@ -193,7 +231,7 @@ func TestDepotPassesOnUpstreamStatus(t *testing.T) {
 		`lancache_cache_miss_bytes_total{depot="1003"}`: 0,
 		`lancache_cache_hits_total{depot="1003"}`:       0,
 	})
-	rec := request(t, handler, up, "/depot/1003/chunk/abc")
+	rec := request(t, handler, "/depot/1003/chunk/abc")
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want upstream's 404", rec.Code)
@@ -210,7 +248,7 @@ func TestDepotAnswersBadGatewayWhenUpstreamIsDown(t *testing.T) {
 
 	up.Close()
 
-	rec := request(t, handler, up, "/depot/1004/chunk/abc")
+	rec := request(t, handler, "/depot/1004/chunk/abc")
 
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", rec.Code)
@@ -234,7 +272,7 @@ func TestDepotSendsQueryUpstreamButNotIntoCacheKey(t *testing.T) {
 	handler := routes(t, up, &config.Config{Steam: config.SteamConfig{Depots: []uint32{1005}}})
 
 	for _, path := range []string{"/depot/1005/chunk/abc?token=one", "/depot/1005/chunk/abc?token=two"} {
-		rec := request(t, handler, up, path)
+		rec := request(t, handler, path)
 		if rec.Code != http.StatusOK || rec.Body.String() != chunkData {
 			t.Errorf("%s: response = %d %q, want 200 %q", path, rec.Code, rec.Body.String(), chunkData)
 		}
@@ -251,9 +289,55 @@ func TestDepotRedirectKeepsQuery(t *testing.T) {
 
 	up := newUpstream(t, serveChunk)
 	handler := routes(t, up, &config.Config{Steam: config.SteamConfig{Depots: []uint32{1001}}})
-	rec := request(t, handler, up, "/depot/1006/chunk/abc?token=one")
+	rec := request(t, handler, "/depot/1006/chunk/abc?token=one")
 
-	if want := up.URL + "/depot/1006/chunk/abc?token=one"; rec.Header().Get("Location") != want {
+	if want := "https://" + steamHost + "/depot/1006/chunk/abc?token=one"; rec.Header().Get("Location") != want {
 		t.Errorf("Location = %q, want %q", rec.Header().Get("Location"), want)
+	}
+}
+
+func TestDepotRedirectsUntrustedHostsUpstream(t *testing.T) {
+	t.Parallel()
+
+	up := newUpstream(t, serveChunk)
+	handler := routes(t, up, &config.Config{Steam: config.SteamConfig{CacheAll: true}})
+
+	for _, host := range []string{
+		"example.com",
+		"steamcontent.com",
+		"steamcontent.com.example.com",
+		"evilsteamcontent.com",
+		"cache1%2esteamcontent.com",
+		steamHost + ":8443",
+		"example.com@" + steamHost,
+		"127.0.0.1",
+	} {
+		rec := requestHost(t, handler, host, "/depot/1007/chunk/abc")
+		if rec.Code != http.StatusSeeOther {
+			t.Errorf("Host %q: status = %d, want 303", host, rec.Code)
+		}
+	}
+
+	if n := up.calls.Load(); n != 0 {
+		t.Errorf("upstream had %d requests, want none", n)
+	}
+}
+
+func TestDepotCachesFromAnySteamContentHost(t *testing.T) {
+	t.Parallel()
+
+	up := newUpstream(t, serveChunk)
+	handler := routes(t, up, &config.Config{Steam: config.SteamConfig{CacheAll: true}})
+
+	for _, host := range []string{steamHost, "Cache7-LAX2.SteamContent.com", "a.b.steamcontent.com"} {
+		rec := requestHost(t, handler, host, "/depot/1008/chunk/abc")
+		if rec.Code != http.StatusOK || rec.Body.String() != chunkData {
+			t.Errorf("Host %q: response = %d %q, want 200 %q", host, rec.Code, rec.Body.String(), chunkData)
+		}
+	}
+
+	// The host isn't part of the cache key, so only the first was a miss.
+	if n := up.calls.Load(); n != 1 {
+		t.Errorf("upstream had %d requests, want 1", n)
 	}
 }
