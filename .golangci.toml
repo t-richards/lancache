@@ -18,13 +18,11 @@ disable = [
   # Turn this back on when we figure that out.
   "gosec",
 
-  # Fix me first
-  "funlen",
-
   # things we don't care about at the moment
   "gochecknoglobals",
-  "nonamedreturns",
-  "varnamelen"
+  "nilnil",
+  "varnamelen",
+  "wrapcheck"
 ]
 
 [formatters]

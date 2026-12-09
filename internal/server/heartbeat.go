@@ -1,4 +1,4 @@
-package lancache
+package server
 
 import "net/http"
 

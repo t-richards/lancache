@@ -2,13 +2,16 @@
 package main
 
 import (
+	"context"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 
+	"github.com/t-richards/lancache/internal/app"
 	"github.com/t-richards/lancache/internal/env"
-	"github.com/t-richards/lancache/internal/lancache"
 )
 
 func main() {
@@ -17,13 +20,14 @@ func main() {
 		log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr})
 	}
 
-	// Setup application.
-	app := lancache.New()
+	// Stop gracefully on SIGINT or SIGTERM.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 
-	// Background services.
-	go lancache.StartPprofServer()
-	go lancache.StartMetricsServer()
+	err := app.Run(ctx)
 
-	// Run the cache server.
-	app.StartCacheServer()
+	stop()
+
+	if err != nil {
+		log.Fatal().Err(err).Msg("lancache exited")
+	}
 }

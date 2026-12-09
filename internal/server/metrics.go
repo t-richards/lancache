@@ -1,12 +1,10 @@
-package lancache
+package server
 
 import (
-	"net/http"
-
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/rs/zerolog/log"
+
+	"github.com/t-richards/lancache/internal/cache"
 )
 
 // Metric labels.
@@ -82,7 +80,7 @@ var (
 	cacheCopyDuration = promauto.NewHistogram(
 		prometheus.HistogramOpts{
 			Name:    "lancache_copy_duration_seconds",
-			Help:    "Duration of the io.CopyBuffer call during a cache miss.",
+			Help:    "Duration of copying the upstream response to disk during a cache miss.",
 			Buckets: prometheus.DefBuckets,
 		},
 	)
@@ -90,26 +88,31 @@ var (
 	cacheFinalizeDuration = promauto.NewHistogram(
 		prometheus.HistogramOpts{
 			Name:    "lancache_finalize_duration_seconds",
-			Help:    "Duration of finalizeTmpFile (sync + close + rename).",
+			Help:    "Duration of closing and renaming the downloaded file into the cache.",
 			Buckets: prometheus.DefBuckets,
 		},
 	)
 )
 
-// StartMetricsServer runs a prometheus metrics server on port 9090.
-func StartMetricsServer() {
-	mux := http.NewServeMux()
-	mux.Handle("/metrics", promhttp.Handler())
-	server := &http.Server{
-		Addr:              ":9090",
-		Handler:           mux,
-		ReadHeaderTimeout: readHeaderTimeout,
-	}
+// record counts what the cache did for a request to depot.
+func record(depot string, res cache.Result) {
+	switch res.Status {
+	case cache.Hit:
+		cacheHits.WithLabelValues(depot).Inc()
+		cacheHitBytes.WithLabelValues(depot).Add(float64(res.Bytes))
+	case cache.Miss:
+		cacheMisses.WithLabelValues(depot).Inc()
+		cacheMissBytes.WithLabelValues(depot).Add(float64(res.Bytes))
 
-	log.Info().Str("addr", server.Addr).Msg("running metrics server")
-
-	err := server.ListenAndServe()
-	if err != nil {
-		log.Fatal().Err(err).Msg("while starting metrics server")
+		// The download may have failed before it had anything to write.
+		if res.Copy > 0 {
+			cacheCopyDuration.Observe(res.Copy.Seconds())
+			cacheFinalizeDuration.Observe(res.Finalize.Seconds())
+		}
+	case cache.Coalesced:
+		cacheMisses.WithLabelValues(depot).Inc()
+		cacheDedupedRequests.WithLabelValues(depot).Inc()
+	case cache.Unknown:
+		// Nothing happened that we know how to count.
 	}
 }

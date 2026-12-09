@@ -1,4 +1,5 @@
-// Package config provides a minimal API for using the application's config file.
+// Package config resolves everything the application needs to know to run,
+// once, at startup.
 package config
 
 import (
@@ -8,19 +9,28 @@ import (
 	"strconv"
 
 	"github.com/BurntSushi/toml"
-	"github.com/rs/zerolog/log"
-)
 
-const defaultConfigPath = "lancache.toml"
+	"github.com/t-richards/lancache/internal/env"
+)
 
 var (
 	// ErrConfigDecode is returned when the config file cannot be decoded.
-	ErrConfigDecode = errors.New("while decoding config")
+	ErrConfigDecode = errors.New("decode config")
 )
 
-// LancacheConfig is the whole config file.
-type LancacheConfig struct {
+// Config is the application's whole configuration: the config file, plus the
+// settings that come from the environment or aren't configurable at all.
+type Config struct {
 	Steam SteamConfig `toml:"steam"`
+
+	// CacheDir is the directory where cached files are stored.
+	CacheDir string `toml:"-"`
+	// CacheAddr is the address the cache server listens on.
+	CacheAddr string `toml:"-"`
+	// MetricsAddr is the address the prometheus metrics server listens on.
+	MetricsAddr string `toml:"-"`
+	// BypassCache sends every request upstream, for troubleshooting.
+	BypassCache bool `toml:"-"`
 }
 
 // SteamConfig provides Steam-specific configuration options.
@@ -29,35 +39,43 @@ type SteamConfig struct {
 	CacheAll bool     `toml:"cache_all"`
 }
 
-// Load reads and decodes the config file from the default location.
-func Load() (*LancacheConfig, error) {
-	config := &LancacheConfig{}
+// Load reads and decodes the config file at path, and fills in the rest from
+// the environment and the defaults.
+func Load(path string) (*Config, error) {
+	config := &Config{
+		CacheDir:    "storage",
+		CacheAddr:   ":80",
+		MetricsAddr: ":9090",
+		BypassCache: env.BypassCache(),
+	}
 
-	_, err := toml.DecodeFile(defaultConfigPath, &config)
+	_, err := toml.DecodeFile(path, config)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrConfigDecode, err)
 	}
 
 	slices.Sort(config.Steam.Depots)
 
-	if config.Steam.CacheAll {
-		log.Info().Msg("caching all depots")
-	} else {
-		log.Info().Uints32("depots", config.Steam.Depots).Msg("caching depots")
+	return config, nil
+}
+
+// ShouldCache checks if requests for a depot are cached, rather than sent
+// straight to the upstream server.
+func (c *Config) ShouldCache(depot string) bool {
+	if c.BypassCache {
+		return false
 	}
 
-	return config, nil
+	return c.Steam.CacheAll || c.HasDepot(depot)
 }
 
 // HasDepot checks if a depot is in the list of depots to cache.
 //
 // Binary search performance is superior to a map lookup until ~250 elements;
 // if you're caching more games than that, consider using the CacheAll option.
-func (c *LancacheConfig) HasDepot(depot string) bool {
+func (c *Config) HasDepot(depot string) bool {
 	intDepot, err := strconv.ParseUint(depot, 10, 32)
 	if err != nil {
-		log.Error().Str("depot", depot).Msg("could not parse depot ID as int64")
-
 		return false
 	}
 

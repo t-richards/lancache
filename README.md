@@ -29,12 +29,12 @@ services:
       - "80:80"
       - "9090:9090" # (optional) prometheus metrics
     volumes:
-      - /path/to/cache:/opt/cache
+      - /path/to/storage:/opt/storage
       - /path/to/lancache.toml:/opt/lancache.toml
 ```
 
 > [!NOTE]
-> The cache directory must be writable by the container.
+> The storage directory must be writable by the container.
 > The container runs as the `app` user with UID/GID 1234.
 
 2. Set a DNS record for `lancache.steamcontent.com` pointing to the host running the app.

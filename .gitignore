@@ -1,5 +1,8 @@
 # build output
 bin/
 
-# cache files
-cache/
+# cache storage
+/storage/
+
+# test output
+coverage
