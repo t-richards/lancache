@@ -76,7 +76,7 @@ See also: a complete example [lancache.toml](lancache.toml).
 
 Requirements:
 
- - Go `=1.25`
+ - Go `=1.27`
 
 ```bash
 # Build

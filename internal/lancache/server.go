@@ -229,9 +229,11 @@ func (a *Application) lancacheHandler(w http.ResponseWriter, r *http.Request) {
 	// arrive (the leader) fetches from upstream and writes to disk + its own
 	// ResponseWriter. Later goroutines (followers) block here and serve from
 	// disk once the leader finishes.
-	var shared bool
+	var leader bool
 
-	_, err, shared = a.sfGroup.Do(cachePath, func() (any, error) {
+	_, err, _ = a.sfGroup.Do(cachePath, func() (any, error) {
+		leader = true
+
 		mkErr := os.MkdirAll(filepath.Dir(cachePath), cacheDirPerms)
 		if mkErr != nil {
 			return nil, fmt.Errorf("while creating cache directory: %w", mkErr)
@@ -253,7 +255,7 @@ func (a *Application) lancacheHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if shared {
+	if !leader {
 		// This goroutine was a follower. The file is now on disk.
 		cacheDedupedRequests.WithLabelValues(depot).Inc()
 		http.ServeFile(w, r, cachePath)
