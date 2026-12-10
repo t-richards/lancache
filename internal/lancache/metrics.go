@@ -1,15 +1,13 @@
-package server
+package lancache
 
 import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
-
-	"github.com/t-richards/lancache/internal/cache"
 )
 
 // Metric labels.
 const (
-	LabelDepot = "depot"
+	labelDepot = "depot"
 )
 
 var (
@@ -26,7 +24,7 @@ var (
 			Help:    "The response time of requests.",
 			Buckets: prometheus.DefBuckets,
 		},
-		[]string{LabelDepot},
+		[]string{labelDepot},
 	)
 
 	cacheHits = promauto.NewCounterVec(
@@ -34,7 +32,7 @@ var (
 			Name: "lancache_cache_hits_total",
 			Help: "The total number of cache hits.",
 		},
-		[]string{LabelDepot},
+		[]string{labelDepot},
 	)
 
 	cacheHitBytes = promauto.NewCounterVec(
@@ -42,7 +40,7 @@ var (
 			Name: "lancache_cache_hit_bytes_total",
 			Help: "The total number of bytes served from the cache.",
 		},
-		[]string{LabelDepot},
+		[]string{labelDepot},
 	)
 
 	cacheMisses = promauto.NewCounterVec(
@@ -50,7 +48,7 @@ var (
 			Name: "lancache_cache_misses_total",
 			Help: "The total number of cache misses.",
 		},
-		[]string{LabelDepot},
+		[]string{labelDepot},
 	)
 
 	cacheMissBytes = promauto.NewCounterVec(
@@ -58,7 +56,7 @@ var (
 			Name: "lancache_cache_miss_bytes_total",
 			Help: "The total number of bytes fetched from the upstream server.",
 		},
-		[]string{LabelDepot},
+		[]string{labelDepot},
 	)
 
 	cacheSkips = promauto.NewCounterVec(
@@ -66,7 +64,7 @@ var (
 			Name: "lancache_cache_skips_total",
 			Help: "The total number of cache skips.",
 		},
-		[]string{LabelDepot},
+		[]string{labelDepot},
 	)
 
 	cacheDedupedRequests = promauto.NewCounterVec(
@@ -74,7 +72,7 @@ var (
 			Name: "lancache_singleflight_deduped_total",
 			Help: "Cache miss requests coalesced by singleflight (upstream fetch avoided).",
 		},
-		[]string{LabelDepot},
+		[]string{labelDepot},
 	)
 
 	cacheCopyDuration = promauto.NewHistogram(
@@ -95,24 +93,16 @@ var (
 )
 
 // record counts what the cache did for a request to depot.
-func record(depot string, res cache.Result) {
-	switch res.Status {
-	case cache.Hit:
+func record(depot string, res cacheResult) {
+	switch res.status {
+	case statusHit:
 		cacheHits.WithLabelValues(depot).Inc()
-		cacheHitBytes.WithLabelValues(depot).Add(float64(res.Bytes))
-	case cache.Miss:
+		cacheHitBytes.WithLabelValues(depot).Add(float64(res.bytes))
+	case statusMiss:
 		cacheMisses.WithLabelValues(depot).Inc()
-		cacheMissBytes.WithLabelValues(depot).Add(float64(res.Bytes))
-
-		// The download may have failed before it had anything to write.
-		if res.Copy > 0 {
-			cacheCopyDuration.Observe(res.Copy.Seconds())
-			cacheFinalizeDuration.Observe(res.Finalize.Seconds())
-		}
-	case cache.Coalesced:
+		cacheMissBytes.WithLabelValues(depot).Add(float64(res.bytes))
+	case statusCoalesced:
 		cacheMisses.WithLabelValues(depot).Inc()
 		cacheDedupedRequests.WithLabelValues(depot).Inc()
-	case cache.Unknown:
-		// Nothing happened that we know how to count.
 	}
 }

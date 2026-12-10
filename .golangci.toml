@@ -21,8 +21,11 @@ disable = [
   # things we don't care about at the moment
   "gochecknoglobals",
   "nilnil",
+  "noinlineerr",
+  "testpackage",
   "varnamelen",
-  "wrapcheck"
+  "wrapcheck",
+  "wsl_v5"
 ]
 
 [formatters]
